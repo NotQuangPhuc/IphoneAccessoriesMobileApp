@@ -5,6 +5,7 @@ import { Column } from 'primereact/column';
 import { DataTable } from 'primereact/datatable';
 import { Menu } from 'primereact/menu';
 import { Dialog } from 'primereact/dialog';
+import { Calendar } from 'primereact/calendar'; // Import Calendar
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { LayoutContext } from '../layout/context/layoutcontext';
 import axios from 'axios';
@@ -20,12 +21,21 @@ const Dashboard = () => {
     const [notifications, setNotifications] = useState([]);
     const [selectedProduct, setSelectedProduct] = useState(null);
     const [visible, setVisible] = useState(false);
-    const [categories, setCategories] = useState([]); // Thêm trạng thái cho danh mục
+    const [categories, setCategories] = useState([]);
     const menu1 = useRef(null);
     const menu2 = useRef(null);
     const [lineOptions, setLineOptions] = useState(null);
     const { layoutConfig } = useContext(LayoutContext);
     const contextPath = getConfig().publicRuntimeConfig.contextPath;
+
+    // --- State cho chức năng lọc doanh thu ---
+    const [startDate, setStartDate] = useState(null); // Ngày bắt đầu
+    const [endDate, setEndDate] = useState(null);     // Ngày kết thúc
+    const [selectedMonthDate, setSelectedMonthDate] = useState(null); // Đối tượng Date cho tháng được chọn (bao gồm cả năm)
+    const [allOrders, setAllOrders] = useState([]); // Lưu trữ tất cả đơn hàng để lọc
+    const [allUsers, setAllUsers] = useState([]); // Lưu trữ tất cả người dùng
+    const [allProducts, setAllProducts] = useState([]); // Lưu trữ tất cả sản phẩm
+    const [allOrderDetails, setAllOrderDetails] = useState([]); // Lưu trữ tất cả chi tiết đơn hàng
 
     // --- Cấu hình chủ đề cho biểu đồ ---
     const applyLightTheme = () => {
@@ -90,115 +100,157 @@ const Dashboard = () => {
         setLineOptions(lineOptions);
     };
 
-    // --- Fetch Data from APIs ---
-    useEffect(() => {
-        const fetchData = async () => {
-            try {
-                // Fetch danh mục
-                const categoriesResponse = await axios.get('http://localhost:3000/categories/categories');
-                const categoriesData = categoriesResponse.data || [];
-                setCategories(categoriesData); // Lưu danh mục vào trạng thái
-
-                // Fetch tổng đơn hàng
-                const ordersResponse = await axios.get('http://localhost:3000/orders/orders');
-                const orders = ordersResponse.data || [];
-                setTotalOrders(orders.length);
-
-                // Fetch tổng người dùng
-                const usersResponse = await axios.get('http://localhost:3000/users/users');
-                const users = usersResponse.data || [];
-                setTotalUsers(users.length);
-
-                // Fetch tổng đánh giá
-                const reviewsResponse = await axios.get('http://localhost:3000/reviews/reviews');
-                const reviews = reviewsResponse.data || [];
-                setTotalReviews(reviews.length);
-
-                // Fetch sản phẩm bán gần đây
-                const productsResponse = await axios.get('http://localhost:3000/products/products');
-                const products = productsResponse.data || [];
-                setRecentProducts(products.slice(0, 5));
-
-                // Fetch chi tiết đơn hàng
-                const orderDetailsResponse = await axios.get('http://localhost:3000/orderdetails/orderdetails');
-                const orderDetails = orderDetailsResponse.data || [];
-
-                // Tính tổng doanh thu
-                const revenue = orders.reduce((sum, order) => sum + parseFloat(order.TongTien || 0), 0);
-                setTotalRevenue(revenue);
-
-                // Tính toán dữ liệu cho biểu đồ doanh thu
-                const monthlySales = calculateMonthlySales(orders);
-                setSalesData(monthlySales);
-
-                // Tính sản phẩm bán chạy
-                const bestSellers = await calculateBestSellingProducts(orderDetails, products, categoriesData);
-                setBestSellingProducts(bestSellers);
-
-                // Lấy thông báo
-                const latestOrders = orders.slice(0, 4).map(order => {
-                    const user = users.find(u => String(u.MaNguoiDung) === String(order.MaNguoiDung));
-                    return {
-                        orderId: order.MaDonHang,
-                        userName: user ? user.HoTen : 'Khách hàng ẩn danh',
-                        totalAmount: parseFloat(order.TongTien || 0),
-                        date: new Date(order.NgayDat).toLocaleDateString('vi-VN')
-                    };
-                });
-                setNotifications(latestOrders);
-            } catch (error) {
-                console.error('Lỗi khi tải dữ liệu dashboard:', error);
-            }
-        };
-
-        fetchData();
-    }, []);
-
-    useEffect(() => {
-        if (layoutConfig.colorScheme === 'light') {
-            applyLightTheme();
-        } else {
-            applyDarkTheme();
-        }
-    }, [layoutConfig.colorScheme]);
-
     // --- Hàm xử lý dữ liệu ---
-    const calculateMonthlySales = (orders) => {
-        const salesByMonth = {};
-        const labels = ['Tháng 1', 'Tháng 2', 'Tháng 3', 'Tháng 4', 'Tháng 5', 'Tháng 6', 'Tháng 7', 'Tháng 8', 'Tháng 9', 'Tháng 10', 'Tháng 11', 'Tháng 12'];
-        const currentYear = new Date().getFullYear();
+    // Cập nhật các chỉ số dashboard dựa trên tập hợp đơn hàng đã lọc
+    const updateDashboardData = (ordersToProcess, usersData, productsData, categoriesData, currentSelectedMonthDate) => {
+        // Cập nhật tổng đơn hàng
+        setTotalOrders(ordersToProcess.length);
 
-        orders.forEach(order => {
-            const orderDate = new Date(order.NgayDat);
-            if (orderDate.getFullYear() === currentYear) {
-                const month = orderDate.getMonth();
-                if (!salesByMonth[month]) {
-                    salesByMonth[month] = 0;
-                }
-                salesByMonth[month] += parseFloat(order.TongTien || 0);
-            }
+        // Cập nhật tổng doanh thu
+        const revenue = ordersToProcess.reduce((sum, order) => sum + parseFloat(order.TongTien || 0), 0);
+        setTotalRevenue(revenue);
+
+        // Tính toán dữ liệu cho biểu đồ doanh thu
+        setSalesData(calculateSalesDataForChart(ordersToProcess, startDate, endDate, currentSelectedMonthDate));
+
+        // Lấy thông báo từ các đơn hàng đã lọc
+        const latestOrders = ordersToProcess.slice(0, 4).map(order => {
+            const user = usersData.find(u => String(u.MaNguoiDung) === String(order.MaNguoiDung));
+            return {
+                orderId: order.MaDonHang,
+                userName: user ? user.HoTen : 'Khách hàng ẩn danh',
+                totalAmount: parseFloat(order.TongTien || 0),
+                date: new Date(order.NgayDat).toLocaleDateString('vi-VN')
+            };
         });
+        setNotifications(latestOrders);
 
-        const data = labels.map((_, index) => salesByMonth[index] || 0);
-
-        return {
-            labels: labels,
-            datasets: [
-                {
-                    label: `Doanh thu năm ${currentYear}`,
-                    data: data,
-                    fill: false,
-                    backgroundColor: '#2f4860',
-                    borderColor: '#2f4860',
-                    tension: 0.4
-                }
-            ]
-        };
+        // Cập nhật sản phẩm bán chạy (có thể cần điều chỉnh để lọc theo ngày nếu muốn)
+        // Hiện tại, dùng tất cả orderDetails để tính sp bán chạy, không theo bộ lọc ngày/tháng
+        // Nếu muốn lọc best selling theo ngày/tháng, cần filter allOrderDetails dựa vào orderIDs trong ordersToProcess
+        const filteredOrderDetailIds = new Set(ordersToProcess.map(order => order.MaDonHang));
+        const filteredOrderDetails = allOrderDetails.filter(detail => filteredOrderDetailIds.has(detail.MaDonHang));
+        calculateBestSellingProducts(filteredOrderDetails, productsData, categoriesData).then(setBestSellingProducts);
     };
 
-    const calculateBestSellingProducts = async (orderDetails, products, categories) => {
+    // Hàm tính toán dữ liệu cho biểu đồ (linh hoạt theo bộ lọc)
+    const calculateSalesDataForChart = (orders, start, end, monthDate) => { // Thay đổi tham số `month` thành `monthDate`
+        const datasets = [{
+            label: 'Doanh thu',
+            data: [],
+            fill: false,
+            backgroundColor: '#2f4860',
+            borderColor: '#2f4860',
+            tension: 0.4
+        }];
+        let labels = [];
+
+        if (monthDate) { // Lọc theo tháng: hiển thị doanh thu theo tuần/ngày trong tháng
+            const targetMonth = monthDate.getMonth(); // Lấy tháng từ đối tượng Date
+            const targetYear = monthDate.getFullYear(); // Lấy năm từ đối tượng Date
+            const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
+            labels = Array.from({ length: daysInMonth }, (_, i) => `${i + 1}`); // Labels từ 1 đến 30/31
+            const dailySales = Array(daysInMonth).fill(0);
+
+            orders.forEach(order => {
+                const orderDate = new Date(order.NgayDat);
+                // So sánh cả tháng và năm
+                if (orderDate.getMonth() === targetMonth && orderDate.getFullYear() === targetYear) {
+                    const day = orderDate.getDate();
+                    dailySales[day - 1] += parseFloat(order.TongTien || 0);
+                }
+            });
+            datasets[0].data = dailySales;
+            datasets[0].label = `Doanh thu tháng ${targetMonth + 1}/${targetYear}`;
+
+        } else if (start && end) { // Lọc theo khoảng ngày: hiển thị doanh thu theo tháng hoặc theo ngày
+            const timeDiff = Math.abs(end.getTime() - start.getTime());
+            const diffDays = Math.ceil(timeDiff / (1000 * 60 * 60 * 24));
+
+            if (diffDays <= 31) { // Khoảng thời gian nhỏ (1 tháng trở xuống): hiển thị theo ngày
+                labels = [];
+                const currentDate = new Date(start);
+                currentDate.setHours(0, 0, 0, 0); // Đảm bảo chỉ so sánh ngày
+                const salesByDate = {};
+                const tempLabels = [];
+
+                while (currentDate <= end) {
+                    const dateString = currentDate.toLocaleDateString('en-CA'); // YYYY-MM-DD
+                    tempLabels.push(new Date(currentDate)); // Lưu đối tượng Date để dễ dàng định dạng sau
+                    salesByDate[dateString] = 0;
+                    currentDate.setDate(currentDate.getDate() + 1);
+                }
+                labels = tempLabels.map(date => date.toLocaleDateString('vi-VN'));
+
+                orders.forEach(order => {
+                    const orderDate = new Date(order.NgayDat);
+                    // Điều chỉnh orderDate để bỏ qua phần giờ, phút, giây, mili giây khi so sánh
+                    const orderDateOnly = new Date(orderDate.getFullYear(), orderDate.getMonth(), orderDate.getDate());
+                    if (orderDateOnly >= start && orderDateOnly <= end) {
+                        const dateString = orderDateOnly.toLocaleDateString('en-CA');
+                        salesByDate[dateString] += parseFloat(order.TongTien || 0);
+                    }
+                });
+                // Sửa lỗi mapping data: cần dùng dateString từ tempLabels để lấy đúng dữ liệu
+                datasets[0].data = tempLabels.map(date => salesByDate[date.toLocaleDateString('en-CA')] || 0);
+                datasets[0].label = `Doanh thu từ ${start.toLocaleDateString('vi-VN')} đến ${end.toLocaleDateString('vi-VN')}`;
+
+            } else { // Khoảng thời gian lớn hơn 1 tháng: hiển thị theo tháng
+                const monthlySales = {};
+                labels = [];
+                const startMonth = start.getMonth();
+                const startYear = start.getFullYear();
+                const endMonth = end.getMonth();
+                const endYear = end.getFullYear();
+
+                let currentMonth = startMonth;
+                let currentYear = startYear;
+                while (currentYear < endYear || (currentYear === endYear && currentMonth <= endMonth)) {
+                    labels.push(`Tháng ${currentMonth + 1}/${currentYear}`);
+                    monthlySales[`${currentMonth}/${currentYear}`] = 0;
+                    currentMonth++;
+                    if (currentMonth > 11) {
+                        currentMonth = 0;
+                        currentYear++;
+                    }
+                }
+
+                orders.forEach(order => {
+                    const orderDate = new Date(order.NgayDat);
+                    if (orderDate >= start && orderDate <= end) {
+                        const monthKey = `${orderDate.getMonth()}/${orderDate.getFullYear()}`;
+                        monthlySales[monthKey] += parseFloat(order.TongTien || 0);
+                    }
+                });
+                datasets[0].data = labels.map(label => {
+                    const [monthStr, yearStr] = label.replace('Tháng ', '').split('/');
+                    return monthlySales[`${parseInt(monthStr) - 1}/${yearStr}`] || 0;
+                });
+                datasets[0].label = `Doanh thu từ ${start.toLocaleDateString('vi-VN')} đến ${end.toLocaleDateString('vi-VN')}`;
+            }
+
+        } else { // Mặc định: hiển thị doanh thu 12 tháng của năm hiện tại
+            const currentYear = new Date().getFullYear();
+            labels = ['Tháng 1', 'Tháng 2', 'Tháng 3', 'Tháng 4', 'Tháng 5', 'Tháng 6', 'Tháng 7', 'Tháng 8', 'Tháng 9', 'Tháng 10', 'Tháng 11', 'Tháng 12'];
+            const monthlySales = Array(12).fill(0);
+
+            orders.forEach(order => {
+                const orderDate = new Date(order.NgayDat);
+                if (orderDate.getFullYear() === currentYear) {
+                    const month = orderDate.getMonth();
+                    monthlySales[month] += parseFloat(order.TongTien || 0);
+                }
+            });
+            datasets[0].data = monthlySales;
+            datasets[0].label = `Doanh thu năm ${currentYear}`;
+        }
+
+        return { labels, datasets };
+    };
+
+    const calculateBestSellingProducts = async (orderDetailsToProcess, productsData, categoriesData) => {
         const salesCount = {};
-        orderDetails.forEach(detail => {
+        orderDetailsToProcess.forEach(detail => {
             const maSanPham = String(detail.MaSanPham);
             if (!salesCount[maSanPham]) {
                 salesCount[maSanPham] = 0;
@@ -211,19 +263,110 @@ const Dashboard = () => {
             .slice(0, 5);
 
         return sortedProducts.map(([maSanPham, totalSold]) => {
-            const product = products.find(p => String(p.MaSanPham) === maSanPham);
-            const category = product && product.MaDanhMuc 
-                ? categories.find(c => String(c.MaDanhMuc) === String(product.MaDanhMuc))
+            const product = productsData.find(p => String(p.MaSanPham) === maSanPham);
+            const category = product && product.MaDanhMuc
+                ? categoriesData.find(c => String(c.MaDanhMuc) === String(product.MaDanhMuc))
                 : null;
             return {
                 maSanPham: maSanPham,
                 tenSanPham: product ? product.TenSanPham : 'Sản phẩm không xác định',
                 danhMuc: category ? category.TenDanhMuc : 'N/A',
                 totalSold: totalSold,
-                percentage: 0
+                percentage: 0 // Có thể tính toán thêm phần trăm nếu muốn
             };
         });
     };
+
+    // --- Fetch Data from APIs ---
+    useEffect(() => {
+        const fetchData = async () => {
+            try {
+                // Fetch danh mục
+                const categoriesResponse = await axios.get('http://localhost:3000/categories/categories');
+                const categoriesData = categoriesResponse.data || [];
+                setCategories(categoriesData);
+
+                // Fetch tổng đơn hàng và lưu vào allOrders
+                const ordersResponse = await axios.get('http://localhost:3000/orders/orders');
+                const fetchedOrders = ordersResponse.data || [];
+                setAllOrders(fetchedOrders);
+
+                // Fetch tổng người dùng
+                const usersResponse = await axios.get('http://localhost:3000/users/users');
+                const fetchedUsers = usersResponse.data || [];
+                setAllUsers(fetchedUsers);
+                setTotalUsers(fetchedUsers.length); // Cập nhật tổng người dùng ban đầu
+
+                // Fetch tổng đánh giá
+                const reviewsResponse = await axios.get('http://localhost:3000/reviews/reviews');
+                const reviews = reviewsResponse.data || [];
+                setTotalReviews(reviews.length);
+
+                // Fetch sản phẩm
+                const productsResponse = await axios.get('http://localhost:3000/products/products');
+                const fetchedProducts = productsResponse.data || [];
+                setAllProducts(fetchedProducts);
+                setRecentProducts(fetchedProducts.slice(0, 5)); // Lấy 5 sản phẩm gần đây
+
+                // Fetch chi tiết đơn hàng
+                const orderDetailsResponse = await axios.get('http://localhost:3000/orderdetails/orderdetails');
+                const fetchedOrderDetails = orderDetailsResponse.data || [];
+                setAllOrderDetails(fetchedOrderDetails);
+
+                // Cập nhật các chỉ số và biểu đồ ban đầu với tất cả dữ liệu
+                updateDashboardData(fetchedOrders, fetchedUsers, fetchedProducts, categoriesData, null); // Pass null cho tháng
+
+                // Tính sản phẩm bán chạy ban đầu từ tất cả chi tiết đơn hàng
+                calculateBestSellingProducts(fetchedOrderDetails, fetchedProducts, categoriesData).then(setBestSellingProducts);
+
+            } catch (error) {
+                console.error('Lỗi khi tải dữ liệu dashboard:', error);
+            }
+        };
+
+        fetchData();
+    }, []); // Chạy một lần khi component mount
+
+    // --- Theo dõi sự thay đổi của bộ lọc và cập nhật dashboard ---
+    useEffect(() => {
+        if (allOrders.length > 0 && allUsers.length > 0 && allProducts.length > 0 && categories.length > 0) {
+            let filteredOrders = allOrders;
+
+            if (startDate && endDate) {
+                // Đảm bảo endDate bao gồm cả ngày cuối cùng (đến cuối ngày đó)
+                const adjustedEndDate = new Date(endDate);
+                adjustedEndDate.setHours(23, 59, 59, 999);
+
+                // Điều chỉnh startDate để loại bỏ thông tin giờ, phút, giây, mili giây
+                const adjustedStartDate = new Date(startDate);
+                adjustedStartDate.setHours(0, 0, 0, 0);
+
+                filteredOrders = allOrders.filter(order => {
+                    const orderDate = new Date(order.NgayDat);
+                    // Điều chỉnh orderDate để bỏ qua phần giờ, phút, giây, mili giây khi so sánh
+                    const orderDateOnly = new Date(orderDate.getFullYear(), orderDate.getMonth(), orderDate.getDate());
+                    return orderDateOnly >= adjustedStartDate && orderDateOnly <= adjustedEndDate;
+                });
+            } else if (selectedMonthDate) { // Kiểm tra selectedMonthDate
+                const targetMonth = selectedMonthDate.getMonth();
+                const targetYear = selectedMonthDate.getFullYear();
+                filteredOrders = allOrders.filter(order => {
+                    const orderDate = new Date(order.NgayDat);
+                    return orderDate.getMonth() === targetMonth && orderDate.getFullYear() === targetYear;
+                });
+            }
+            updateDashboardData(filteredOrders, allUsers, allProducts, categories, selectedMonthDate);
+        }
+    }, [startDate, endDate, selectedMonthDate, allOrders, allUsers, allProducts, categories, allOrderDetails]); // Dependencies
+
+    // --- Cấu hình chủ đề biểu đồ ---
+    useEffect(() => {
+        if (layoutConfig.colorScheme === 'light') {
+            applyLightTheme();
+        } else {
+            applyDarkTheme();
+        }
+    }, [layoutConfig.colorScheme]);
 
     const formatCurrency = (value) => {
         if (!value || isNaN(value)) return '0 đ';
@@ -250,8 +393,86 @@ const Dashboard = () => {
         return category ? category.TenDanhMuc : 'N/A';
     };
 
+    const resetFilters = () => {
+        setStartDate(null);
+        setEndDate(null);
+        setSelectedMonthDate(null); // Reset month date filter
+        // Cập nhật lại với tất cả đơn hàng
+        if (allOrders.length > 0 && allUsers.length > 0 && allProducts.length > 0 && categories.length > 0) {
+            updateDashboardData(allOrders, allUsers, allProducts, categories, null); // Pass null cho tháng
+        }
+    };
+
     return (
         <div className="grid">
+            {/* Controls chọn ngày/tháng */}
+            <div className="col-12">
+                <div className="card">
+                    <h5>Lọc Doanh Thu</h5>
+                    <div className="formgrid grid align-items-end">
+                        <div className="field col-12 md:col-6 lg:col-4">
+                            <label htmlFor="startDate" className="font-bold block mb-2">Ngày Bắt Đầu</label>
+                            <Calendar
+                                id="startDate"
+                                value={startDate}
+                                onChange={(e) => {
+                                    setStartDate(e.value);
+                                    setSelectedMonthDate(null); // Reset month filter
+                                }}
+                                dateFormat="dd/mm/yy"
+                                showIcon
+                                className="w-full"
+                                placeholder="Chọn ngày"
+                            />
+                        </div>
+                        <div className="field col-12 md:col-6 lg:col-4">
+                            <label htmlFor="endDate" className="font-bold block mb-2">Ngày Kết Thúc</label>
+                            <Calendar
+                                id="endDate"
+                                value={endDate}
+                                onChange={(e) => {
+                                    setEndDate(e.value);
+                                    setSelectedMonthDate(null); // Reset month filter
+                                }}
+                                dateFormat="dd/mm/yy"
+                                showIcon
+                                className="w-full"
+                                placeholder="Chọn ngày"
+                            />
+                        </div>
+                        <div className="field col-12 md:col-6 lg:col-3">
+                            <label htmlFor="monthFilter" className="font-bold block mb-2">Lọc theo Tháng/Năm</label>
+                            <Calendar
+                                id="monthFilter"
+                                value={selectedMonthDate} // Sử dụng selectedMonthDate
+                                onChange={(e) => {
+                                    if (e.value) {
+                                        setSelectedMonthDate(e.value); // Lưu cả Date object
+                                        setStartDate(null); // Reset date range filter
+                                        setEndDate(null);   // Reset date range filter
+                                    } else {
+                                        setSelectedMonthDate(null);
+                                    }
+                                }}
+                                view="month"
+                                dateFormat="mm/yy"
+                                showIcon
+                                className="w-full"
+                                placeholder="Chọn tháng và năm"
+                            />
+                        </div>
+                         <div className="field col-12 md:col-6 lg:col-1 flex justify-content-end">
+                            <Button
+                                icon="pi pi-refresh"
+                                className="p-button-outlined p-button-secondary w-full"
+                                tooltip="Đặt lại bộ lọc"
+                                onClick={resetFilters}
+                            />
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             {/* Các ô số liệu tổng quan */}
             <div className="col-12 lg:col-6 xl:col-3">
                 <div className="card mb-0">
@@ -306,7 +527,7 @@ const Dashboard = () => {
                 </div>
             </div>
 
-            {/* Bảng sản phẩm bán gần đây */}
+            {/* Bảng sản phẩm gần đây */}
             <div className="col-12 xl:col-6">
                 <div className="card">
                     <h5>Sản phẩm gần đây</h5>
